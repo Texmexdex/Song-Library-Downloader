@@ -1,0 +1,6 @@
+requests>=2.31.0
+browser_cookie3>=0.19.1
+pycryptodome>=3.19.0
+pywin32>=306
+brotli>=1.1.0
+Pillow>=10.0.0
