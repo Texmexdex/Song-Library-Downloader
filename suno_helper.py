@@ -76,6 +76,7 @@ class BrowserCookieExtractor:
                         self.log(f"{browser_name} (browser_cookie3): {e}")
                     
                     # Fall back to direct DPAPI for this browser
+                    self.log(f"{browser_name}: browser_cookie3 failed; using fallback: direct DPAPI cookie read")
                     for name, path in self._get_chromium_paths():
                         if name == browser_name:
                             try:
@@ -90,7 +91,7 @@ class BrowserCookieExtractor:
                                 self.log(f"{name} (direct fallback): {e2}")
                             break
         except ImportError:
-            self.log("browser_cookie3 not installed, trying direct methods...")
+            self.log("browser_cookie3 not installed (install with: pip install browser_cookie3); using fallback: direct cookie reading...")
             
             # Try direct DPAPI decryption for Chrome/Edge
             for browser_name, user_data_path in self._get_chromium_paths():
@@ -300,13 +301,21 @@ class BrowserCookieExtractor:
             conn.close()
             
             cookie_parts = []
+            failed = 0
+            first_err = None
             for name, encrypted_value, host_key in rows:
                 try:
                     decrypted = self._decrypt_chromium_value(encrypted_value, decrypted_key)
                     if decrypted:
                         cookie_parts.append(f"{name}={decrypted}")
-                except Exception:
-                    continue
+                except Exception as e:
+                    failed += 1
+                    if first_err is None:
+                        first_err = f"{name}: {e}"
+            if failed:
+                self.log(f"{browser_name}: {failed} of {len(rows)} Suno cookies could not be decrypted "
+                         f"(first error - {first_err}). The session may be incomplete; "
+                         f"if login fails, use Firefox or the manual cookie method.")
             
             if cookie_parts:
                 cookie_str = '; '.join(cookie_parts)
@@ -346,19 +355,21 @@ class BrowserCookieExtractor:
             # v20 prefix means app-bound encryption (Chrome 127+)
             elif encrypted_value[:3] == b'v20':
                 # Can't decrypt app-bound encryption without the browser process
-                return None
+                raise RuntimeError("v20 app-bound encryption (Chrome 127+) can't be decrypted "
+                                   "outside the browser - use Firefox or the manual cookie method")
             
             else:
                 # Old-style DPAPI encryption (no version prefix)
                 try:
                     import win32crypt
-                    decrypted = win32crypt.CryptUnprotectData(encrypted_value, None, None, None, 0)[1]
-                    return decrypted.decode('utf-8')
-                except Exception:
-                    return None
+                except ImportError as e:
+                    raise RuntimeError(f"pywin32 not installed ({e}); install with: pip install pywin32")
+                decrypted = win32crypt.CryptUnprotectData(encrypted_value, None, None, None, 0)[1]
+                return decrypted.decode('utf-8')
                     
-        except Exception:
-            return None
+        except Exception as e:
+            # Let the caller count and report it instead of quietly dropping the cookie
+            raise RuntimeError(f"decrypt failed: {e}") from e
 
 
 class SunoAPI:
@@ -1455,7 +1466,9 @@ It can often find your cookie automatically from your browser."""
                         mtime = os.path.getmtime(filepath)
                         if newest_time is None or mtime > newest_time:
                             newest_time = mtime
-        except OSError:
+        except OSError as e:
+            self.log(f"⚠️ Couldn't read download folder {directory} to find the newest song: {e}. "
+                     f"Treating it as empty - check the folder exists and is readable.")
             return None
         
         if newest_time is not None:
@@ -1492,8 +1505,9 @@ It can often find your cookie automatically from your browser."""
                     short_match = short_id_pattern.search(filename)
                     if short_match:
                         existing_id_prefixes.add(short_match.group(1).lower())
-        except OSError:
-            pass
+        except OSError as e:
+            self.log(f"⚠️ Couldn't read download folder {directory} to find songs you already have: {e}. "
+                     f"Already-downloaded songs may be downloaded again - check the folder exists and is readable.")
         
         return existing_ids, existing_id_prefixes
     
